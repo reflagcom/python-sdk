@@ -6,6 +6,7 @@ import time
 from collections import deque
 from collections.abc import Mapping
 from typing import Any, Unpack
+from weakref import WeakSet
 
 import httpx
 from httpx_sse import connect_sse
@@ -52,6 +53,7 @@ class Client(Core):
         self._workers: list[threading.Thread] = []
         self._close_deadline: float | None = None
         self._sse_response: httpx.Response | None = None
+        self._http_sockets: WeakSet[socket.socket] | None = WeakSet()
         self._notify_events = self._events_ready.set
 
     def __enter__(self) -> "Client":
@@ -211,6 +213,7 @@ class Client(Core):
                     headers=headers,
                     timeout=self._config.fetch_timeout,
                     follow_redirects=False,
+                    extensions={"trace": self._trace_http} if self._owns_http else None,
                 )
                 if response.status_code == 304:
                     if etag:
@@ -306,6 +309,7 @@ class Client(Core):
                         headers=self._headers,
                         timeout=timeout,
                         follow_redirects=False,
+                        extensions={"trace": self._trace_http} if self._owns_http else None,
                     ) as response:
                         assert isinstance(response.stream, httpx.SyncByteStream)
                         response.stream = DeadlineStream(
@@ -391,6 +395,32 @@ class Client(Core):
                 return
             delay = min(30, delay * 2)
 
+    @staticmethod
+    def _shutdown_socket(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _trace_http(self, event: str, info: dict[str, Any]) -> None:
+        # Capture before response headers, including new connections and TLS upgrades.
+        if not self._owns_http or not event.endswith(
+            (".connect_tcp.complete", ".start_tls.complete")
+        ):
+            return
+        stream = info.get("return_value")
+        sock = stream.get_extra_info("socket") if stream is not None else None
+        if not isinstance(sock, socket.socket):
+            return
+        with self._lock:
+            if self._http_sockets is not None and (
+                self._close_deadline is None or time.monotonic() < self._close_deadline
+            ):
+                self._http_sockets.add(sock)
+                return
+        # Interrupt connections arriving after pool shutdown starts or its deadline expires.
+        self._shutdown_socket(sock)
+
     def close(self) -> None:
         with self._close_lock:
             if self._closed:
@@ -419,7 +449,7 @@ class Client(Core):
                     stream = response.extensions.get("network_stream")
                     sock = stream.get_extra_info("socket") if stream is not None else None
                     if isinstance(sock, socket.socket):
-                        sock.shutdown(socket.SHUT_RDWR)
+                        self._shutdown_socket(sock)
                 except OSError:
                     pass
                 finally:
@@ -429,8 +459,15 @@ class Client(Core):
                 worker.join(max(0, deadline - time.monotonic()))
             if self._owns_sse and self._sse_http is not None:
                 self._sse_http.close()
-            if self._owns_http and self._http is not None:
-                self._http.close()
+            if self._owns_http:
+                # close() alone may leave another thread blocked in recv() on macOS.
+                with self._lock:
+                    sockets = tuple(self._http_sockets or ())
+                    self._http_sockets = None
+                for sock in sockets:
+                    self._shutdown_socket(sock)
+                if self._http is not None:
+                    self._http.close()
 
 
 class BoundClient(BoundReads):
