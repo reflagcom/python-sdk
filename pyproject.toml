@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "reflag"
 dynamic = ["version"]
 description = "Typed Python server SDK for Reflag protocol-v2 feature flags"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
