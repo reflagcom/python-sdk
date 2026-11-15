@@ -1,4 +1,5 @@
 import asyncio
+import faulthandler
 import json
 import threading
 import time
@@ -182,7 +183,11 @@ async def test_sync_shutdown_has_wall_clock_budget(collection, owned, inflight, 
                 state["post_release"].set()
                 client.close()
                 if pending is not None:
-                    pending.result(2)
+                    try:
+                        pending.result(2)
+                    except TimeoutError:
+                        faulthandler.dump_traceback()
+                        raise
                 await until(lambda: all(not worker.is_alive() for worker in client._workers))
 
 
