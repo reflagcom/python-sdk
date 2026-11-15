@@ -387,6 +387,12 @@ class Client(Core):
                         if self._stop.is_set():
                             return
                         source.response.raise_for_status()
+                        # An event may still be processing when shutdown interrupts the socket.
+                        # Do not begin another body read after that interruption.
+                        assert isinstance(source.response.stream, httpx.SyncByteStream)
+                        source.response.stream = DeadlineStream(
+                            source.response.stream, lambda: 0.0 if self._stop.is_set() else None
+                        )
                         connected = True
                         delay = 10
                         if reconnect:

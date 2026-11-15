@@ -94,6 +94,23 @@ def test_deadline_stream_checks_raw_chunks_and_preserves_decoding_and_close(expi
     assert stream.closed
 
 
+def test_deadline_stream_does_not_begin_a_read_after_expiry():
+    reads = []
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            reads.append(True)
+            yield b"unexpected read"
+
+    response = httpx.Response(200, stream=DeadlineStream(Stream(), lambda: 0))
+    try:
+        with pytest.raises(httpx.ReadTimeout, match="shutdown deadline"):
+            response.read()
+        assert not reads
+    finally:
+        response.close()
+
+
 def test_non_json_and_unsuccessful_json_are_rejected():
     for response in (
         httpx.Response(200, text="private body"),

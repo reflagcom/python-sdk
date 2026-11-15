@@ -33,11 +33,21 @@ class DeadlineStream(httpx.SyncByteStream):
         self._deadline = deadline
 
     def __iter__(self) -> Iterator[bytes]:
-        for chunk in self._stream:
-            deadline = self._deadline()
-            if deadline is not None and time.monotonic() >= deadline:
-                raise httpx.ReadTimeout("Reflag shutdown deadline reached")
+        self._check_deadline()
+        chunks = iter(self._stream)
+        while True:
+            self._check_deadline()
+            try:
+                chunk = next(chunks)
+            except StopIteration:
+                return
+            self._check_deadline()
             yield chunk
+
+    def _check_deadline(self) -> None:
+        deadline = self._deadline()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise httpx.ReadTimeout("Reflag shutdown deadline reached")
 
     def close(self) -> None:
         self._stream.close()

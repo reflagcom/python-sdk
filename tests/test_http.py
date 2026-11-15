@@ -479,16 +479,22 @@ async def test_push_heartbeats_do_not_race_idle_read_timeout(cls, collection, ca
 
 
 @pytest.mark.parametrize("owned", [False, True])
-def test_sync_push_shutdown_defers_stream_and_owned_pool_close(owned):
+@pytest.mark.parametrize("phase", ["read", "event"])
+def test_sync_push_shutdown_defers_stream_and_owned_pool_close(owned, phase, monkeypatch):
     started = threading.Event()
     release = threading.Event()
     closed_by = []
+    reads_after_stop = []
 
     class Stream(httpx.SyncByteStream):
         def __iter__(self):
-            yield b": ping\n\n"
-            started.set()
-            assert release.wait(3)
+            if phase == "event":
+                yield b'data: {"name":"flags-updated","data":{"flagStateVersion":2}}\n\n'
+                reads_after_stop.append(client._stop.is_set())
+            else:
+                yield b": ping\n\n"
+                started.set()
+                assert release.wait(3)
 
         def close(self):
             closed_by.append(threading.current_thread().name)
@@ -508,6 +514,14 @@ def test_sync_push_shutdown_defers_stream_and_owned_pool_close(owned):
     )
     if owned:
         client._sse_http = http
+    if phase == "event":
+
+        def refresh(version):
+            assert version == 2
+            started.set()
+            assert release.wait(3)
+
+        monkeypatch.setattr(client, "refresh_flags", refresh)
     try:
         client._start_worker(client._push_loop, "push")
         assert started.wait(2)
@@ -526,6 +540,7 @@ def test_sync_push_shutdown_defers_stream_and_owned_pool_close(owned):
         try:
             assert all(not worker.is_alive() for worker in client._workers)
             assert closed_by == ["reflag-push"]
+            assert not reads_after_stop
             assert http.is_closed is owned
         finally:
             http.close()
