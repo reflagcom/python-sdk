@@ -4,8 +4,10 @@ import socket
 import threading
 import time
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any, Unpack
+from weakref import WeakSet
 
 import httpx
 from httpx_sse import connect_sse
@@ -52,6 +54,8 @@ class Client(Core):
         self._workers: list[threading.Thread] = []
         self._close_deadline: float | None = None
         self._sse_response: httpx.Response | None = None
+        self._http_sockets: WeakSet[socket.socket] | None = WeakSet()
+        self._http_calls = 0
         self._notify_events = self._events_ready.set
 
     def __enter__(self) -> "Client":
@@ -206,12 +210,14 @@ class Client(Core):
             try:
                 if self._http is None:
                     self._http = httpx.Client(timeout=self._config.fetch_timeout)
-                response = self._http.get(
-                    self._config.api_base_url + path,
-                    headers=headers,
-                    timeout=self._config.fetch_timeout,
-                    follow_redirects=False,
-                )
+                with self._http_io():
+                    response = self._http.get(
+                        self._config.api_base_url + path,
+                        headers=headers,
+                        timeout=self._config.fetch_timeout,
+                        follow_redirects=False,
+                        extensions={"trace": self._trace_http} if self._owns_http else None,
+                    )
                 if response.status_code == 304:
                     if etag:
                         self._revalidated(etag)
@@ -299,14 +305,18 @@ class Client(Core):
                     if timeout <= 0:
                         return
                 try:
-                    with self._http.stream(
-                        "POST",
-                        self._config.api_base_url + "bulk",
-                        json=batch,
-                        headers=self._headers,
-                        timeout=timeout,
-                        follow_redirects=False,
-                    ) as response:
+                    with (
+                        self._http_io(),
+                        self._http.stream(
+                            "POST",
+                            self._config.api_base_url + "bulk",
+                            json=batch,
+                            headers=self._headers,
+                            timeout=timeout,
+                            follow_redirects=False,
+                            extensions={"trace": self._trace_http} if self._owns_http else None,
+                        ) as response,
+                    ):
                         assert isinstance(response.stream, httpx.SyncByteStream)
                         response.stream = DeadlineStream(
                             response.stream, lambda: self._close_deadline
@@ -320,13 +330,8 @@ class Client(Core):
         finally:
             self._flush_lock.release()
             # A pool constructed by in-flight I/O can appear after close() returns.
-            if (
-                self._close_deadline is not None
-                and time.monotonic() >= self._close_deadline
-                and self._owns_http
-                and self._http is not None
-            ):
-                self._http.close()
+            if self._close_deadline is not None and time.monotonic() >= self._close_deadline:
+                self._close_http()
 
     def flush(self) -> None:
         self._ensure_open()
@@ -391,6 +396,68 @@ class Client(Core):
                 return
             delay = min(30, delay * 2)
 
+    @contextmanager
+    def _http_io(self) -> Iterator[None]:
+        if not self._owns_http:
+            yield
+            return
+        with self._lock:
+            allowed = self._http_sockets is not None and (
+                self._close_deadline is None or time.monotonic() < self._close_deadline
+            )
+            if allowed:
+                self._http_calls += 1
+        if not allowed:
+            self._close_http()
+            raise httpx.ReadTimeout("Reflag shutdown deadline reached")
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._http_calls -= 1
+                closing = self._http_calls == 0 and self._http_sockets is None
+            if closing and self._http is not None:
+                self._http.close()
+
+    def _close_http(self) -> None:
+        if not self._owns_http:
+            return
+        with self._lock:
+            sockets = tuple(self._http_sockets or ())
+            self._http_sockets = None
+            active = self._http_calls
+        for sock in sockets:
+            self._shutdown_socket(sock)
+        # Keep descriptors valid until readers wake; closing sooner can lose the wakeup.
+        if not active and self._http is not None:
+            self._http.close()
+
+    @staticmethod
+    def _shutdown_socket(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _trace_http(self, event: str, info: dict[str, Any]) -> None:
+        # Capture before response headers, including new connections and TLS upgrades.
+        if not self._owns_http or not event.endswith(
+            (".connect_tcp.complete", ".start_tls.complete")
+        ):
+            return
+        stream = info.get("return_value")
+        sock = stream.get_extra_info("socket") if stream is not None else None
+        if not isinstance(sock, socket.socket):
+            return
+        with self._lock:
+            if self._http_sockets is not None and (
+                self._close_deadline is None or time.monotonic() < self._close_deadline
+            ):
+                self._http_sockets.add(sock)
+                return
+        # Interrupt connections arriving after pool shutdown starts or its deadline expires.
+        self._shutdown_socket(sock)
+
     def close(self) -> None:
         with self._close_lock:
             if self._closed:
@@ -419,7 +486,7 @@ class Client(Core):
                     stream = response.extensions.get("network_stream")
                     sock = stream.get_extra_info("socket") if stream is not None else None
                     if isinstance(sock, socket.socket):
-                        sock.shutdown(socket.SHUT_RDWR)
+                        self._shutdown_socket(sock)
                 except OSError:
                     pass
                 finally:
@@ -429,8 +496,7 @@ class Client(Core):
                 worker.join(max(0, deadline - time.monotonic()))
             if self._owns_sse and self._sse_http is not None:
                 self._sse_http.close()
-            if self._owns_http and self._http is not None:
-                self._http.close()
+            self._close_http()
 
 
 class BoundClient(BoundReads):
