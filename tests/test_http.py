@@ -1,0 +1,275 @@
+import asyncio
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import httpx
+import pytest
+from conftest import call, close
+from test_revalidation import until
+
+from reflag import AsyncClient, Client
+
+
+@contextmanager
+def server(collection):
+    state = {
+        "version": 1,
+        "validators": [],
+        "posts": [],
+        "post_clients": [],
+        "post_mode": "normal",
+        "post_started": threading.Event(),
+        "post_release": threading.Event(),
+        "connected": threading.Event(),
+        "notify": threading.Event(),
+        "disconnect": threading.Event(),
+        "connections": 0,
+        "stop": threading.Event(),
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/sse/server":
+                state["connections"] += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+                state["connected"].set()
+                while not state["stop"].is_set():
+                    if state["disconnect"].is_set():
+                        state["disconnect"].clear()
+                        self.close_connection = True
+                        return
+                    if state["notify"].wait(0.02):
+                        state["notify"].clear()
+                        message = (
+                            b'data: {"name":"flags-updated",\r\n'
+                            b'data: "data":"{\\"flagStateVersion\\":\\"2\\"}"}\r\n\r\n'
+                        )
+                        try:
+                            for chunk in (message[:20], message[20:39], message[39:]):
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError):
+                            return
+                return
+            state["validators"].append(self.headers.get("If-None-Match"))
+            validator = f'W/"{state["version"]}"'
+            if self.headers.get("If-None-Match") == validator:
+                self.send_response(304)
+                self.send_header("ETag", validator)
+                self.end_headers()
+                return
+            body = json.dumps(
+                {
+                    "success": True,
+                    "protocolVersion": 2,
+                    "flagStateVersion": state["version"],
+                    **collection,
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("ETag", validator)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            state["post_clients"].append(self.client_address)
+            state["posts"].extend(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            state["post_started"].set()
+            body = b'{"success":true}'
+            if state["post_mode"] == "normal":
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if state["post_mode"] == "headers":
+                wire = b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n" + body
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                wire = body
+            try:
+                for byte in wire:
+                    if state["post_release"].is_set() or state["stop"].is_set():
+                        return
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
+                    time.sleep(0.03)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                self.close_connection = True
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=http.serve_forever, daemon=True)
+    worker.start()
+    try:
+        yield f"http://127.0.0.1:{http.server_port}", state
+    finally:
+        state["stop"].set()
+        http.shutdown()
+        http.server_close()
+        worker.join(1)
+
+
+def test_sync_flush_preserves_http_keepalive(collection):
+    with server(collection) as (url, state):
+        with Client(
+            secret_key="synthetic-test-key",
+            api_base_url=url,
+            sync_mode="polling",
+            poll_interval=3600,
+            batch_interval=3600,
+        ) as client:
+            client.track("synthetic-user", "first")
+            client.flush()
+            client.track("synthetic-user", "second")
+            client.flush()
+        assert [event["event"] for event in state["posts"]] == ["first", "second"]
+        assert len(state["post_clients"]) == 2
+        assert state["post_clients"][0] == state["post_clients"][1]
+
+
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize("inflight", [False, True])
+@pytest.mark.parametrize("mode", ["body", "headers"])
+async def test_sync_shutdown_has_wall_clock_budget(collection, owned, inflight, mode):
+    with server(collection) as (url, state), httpx.Client(trust_env=False) as http:
+        options = {} if owned else {"http_client": http}
+        client = Client(
+            secret_key="synthetic-test-key",
+            api_base_url=url,
+            sync_mode="polling",
+            poll_interval=3600,
+            batch_interval=3600,
+            shutdown_timeout=0.12,
+            **options,
+        )
+        client.initialize()
+        client.track("synthetic-user", "event")
+        state["post_mode"] = mode
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(client.flush) if inflight else None
+            try:
+                if inflight:
+                    assert state["post_started"].wait(2)
+                started = time.monotonic()
+                client.close()
+                assert time.monotonic() - started < 0.3
+                assert client.status == "closed"
+                assert not http.is_closed  # Never close a caller-owned application pool.
+                if owned:
+                    assert client._http.is_closed
+            finally:
+                # Release header I/O before joining; caller-provided I/O can finish later.
+                state["post_release"].set()
+                client.close()
+                if pending is not None:
+                    pending.result(2)
+                await until(lambda: all(not worker.is_alive() for worker in client._workers))
+
+
+@pytest.mark.parametrize("cls", [Client, AsyncClient])
+async def test_real_http_conditional_get(cls, collection):
+    with server(collection) as (url, state):
+        client = cls(
+            secret_key="synthetic-test-key",
+            api_base_url=url,
+            sync_mode="polling",
+            poll_interval=3600,
+            min_refresh_interval=0,
+        )
+        try:
+            await call(client, "initialize")
+            snapshot = client._snapshot
+            await call(client, "refresh_flags")
+            assert client._snapshot is snapshot
+            state["version"] = 2
+            await call(client, "refresh_flags")
+            assert client.flag_state_version == 2
+            assert state["validators"] == [None, 'W/"1"', 'W/"1"']
+        finally:
+            await close(client)
+
+
+@pytest.mark.parametrize("cls", [Client, AsyncClient])
+async def test_reconnect_refresh_recovers_missed_update(cls, collection, monkeypatch):
+    with server(collection) as (url, state):
+        client = cls(
+            secret_key="synthetic-test-key",
+            api_base_url=url,
+            push_url=url + "/sse/server",
+            poll_interval=3600,
+            min_refresh_interval=0,
+        )
+        # Accelerate reconnect backoff only; the 3600s poller must not recover this update.
+        if isinstance(client, Client):
+            original_wait = client._stop.wait
+            monkeypatch.setattr(
+                client._stop, "wait", lambda delay: original_wait(0.01 if delay <= 30 else delay)
+            )
+        else:
+            original_sleep = client._sleep
+
+            async def sleep(delay):
+                return await original_sleep(0.01 if delay <= 30 else delay)
+
+            monkeypatch.setattr(client, "_sleep", sleep)
+        try:
+            await call(client, "initialize")
+            await until(state["connected"].is_set)
+            state["version"] = 2
+            state["disconnect"].set()  # No flags-updated event was delivered.
+            await until(lambda: client.flag_state_version == 2)
+            assert state["connections"] >= 2
+            assert state["validators"] == [None, 'W/"1"']
+        finally:
+            state["stop"].set()
+            await close(client)
+
+
+@pytest.mark.parametrize("cls", [Client, AsyncClient])
+async def test_push_and_stalled_stream_shutdown(cls, collection):
+    with server(collection) as (url, state):
+        client = cls(
+            secret_key="synthetic-test-key",
+            api_base_url=url,
+            push_url=url + "/sse/server",
+            min_refresh_interval=0,
+            shutdown_timeout=0.5,
+        )
+        try:
+            await call(client, "initialize")
+            await until(state["connected"].is_set)
+            state["version"] = 2
+            state["notify"].set()
+            await until(lambda: client.flag_state_version == 2)
+            assert state["validators"] == [None, None]
+            started = time.monotonic()
+            await close(client)
+            assert time.monotonic() - started < 1
+            if isinstance(client, Client):
+                assert all(not worker.is_alive() for worker in client._workers)
+            else:
+                assert all(worker.done() for worker in client._workers)
+        finally:
+            state["stop"].set()
+            await close(client)
+            await asyncio.sleep(0)

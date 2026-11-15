@@ -1,0 +1,28 @@
+:root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #172d29; background: #f3f6f3; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 1120px; margin: auto; padding: 44px 24px; }
+header { margin-bottom: 24px; }
+.eyebrow { color: #547168; font-size: .75rem; font-weight: 700; letter-spacing: .15em; }
+h1 { font-size: clamp(2rem, 5vw, 3rem); margin: 8px 0 0; letter-spacing: -.045em; }
+header p { margin: 4px 0 18px; color: #547168; }
+#status { display: inline-block; border-radius: 6px; padding: 6px 12px; background: #e4ebdd; font-size: .85rem; font-weight: 600; }
+#status[data-mode="live"] { background: #ffebc2; }
+.notice, footer, .hint { color: #52675f; font-size: .85rem; }
+.notice { max-width: 850px; margin-bottom: 26px; }
+.panels { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+form, section { min-width: 0; background: white; border: 1px solid #d8e2da; border-radius: 12px; padding: 24px; }
+h2 { font-size: 1.05rem; margin: 0 0 20px; }
+label { display: block; font-size: .85rem; font-weight: 600; margin: 16px 0 6px; }
+input:not([type="checkbox"]), textarea, select { width: 100%; border: 1px solid #baccc0; border-radius: 6px; padding: 10px 12px; background: #fcfdfb; color: inherit; font: 14px/1.5 ui-monospace, monospace; }
+textarea { resize: vertical; }
+:focus-visible { outline: 3px solid #7bae98; outline-offset: 2px; }
+.check { display: flex; align-items: center; gap: 8px; font-weight: 400; margin: 18px 0; }
+button { width: 100%; border: 0; border-radius: 6px; padding: 12px; font: inherit; font-weight: 600; background: #225b45; color: white; cursor: pointer; }
+button:hover { background: #174332; }
+button:disabled { opacity: .6; cursor: wait; }
+#result-status { font-size: .85rem; color: #547168; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 18px; border-radius: 6px; background: #f1f5ef; min-height: 280px; font: 14px/1.6 ui-monospace, monospace; }
+.hint { margin-top: 20px; }
+footer { margin-top: 26px; }
+@media (max-width: 720px) { .panels { grid-template-columns: 1fr; } main { padding: 24px 16px; } }

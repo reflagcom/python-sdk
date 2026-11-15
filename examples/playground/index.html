@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Reflag · Flag playground</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="eyebrow">REFLAG / PYTHON SDK</span>
+      <h1>Flag playground</h1>
+      <p>Send a context. Inspect the value.</p>
+      <div id="status" role="status">Connecting to the local SDK…</div>
+    </header>
+    <p class="notice">Definitions come from the remote <code>/flags</code> API, refresh automatically via
+      server-side SSE, and are evaluated locally. Evaluate again to see a changed value.
+      With telemetry enabled, context and flag checks are sent to the remote <code>/bulk</code> API.
+      These are real requests and can update profile/activity data.
+      Use synthetic contexts. Never put Reflag keys in this form.</p>
+    <div class="panels">
+      <form id="evaluate-form">
+        <h2>Request</h2>
+        <label for="flag-key">Flag key</label>
+        <select id="flag-key" name="flag_key" required>
+          <option value="">Loading remote flags…</option>
+        </select>
+        <label for="context">Context · JSON object</label>
+        <textarea id="context" name="context" rows="15" maxlength="60000" spellcheck="false">{
+  "user": { "id": "playground-user" },
+  "company": { "id": "playground-company" }
+}</textarea>
+        <label for="default">Default · JSON (<code>null</code> accepts any value type)</label>
+        <input id="default" name="default" value="null" spellcheck="false" autocomplete="off">
+        <label class="check"><input id="refresh" type="checkbox" checked> Refresh /flags before evaluating</label>
+        <label class="check"><input id="telemetry" type="checkbox" checked> Send telemetry and flush /bulk</label>
+        <button id="send" type="submit">Evaluate flag</button>
+      </form>
+      <section aria-labelledby="response-heading">
+        <h2 id="response-heading">Response</h2>
+        <p id="result-status" role="status" aria-live="polite">Ready for a request.</p>
+        <p id="telemetry-status" role="status" aria-live="polite">No telemetry attempted yet.</p>
+        <pre id="result" tabindex="0" aria-label="JSON response">{}</pre>
+        <p class="hint">Suggested flag keys come from the remote definitions accepted by the SDK.</p>
+      </section>
+    </div>
+    <footer>“ready” means the SDK has accepted definitions, not that every refresh succeeded.
+      Bulk acknowledgement is not proof of downstream processing. Identical contexts/checks are
+      deduplicated for up to 60 seconds; change a synthetic ID to send a new sample.</footer>
+  </main>
+</body>
+</html>

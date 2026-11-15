@@ -1,0 +1,16 @@
+{
+  "oracle": "@reflag/flag-evaluation@2.0.0",
+  "browserInteropCommit": "9f3a0ae027e386747a2d4cf7683a68dcab70b355",
+  "ingestSchemaInteropCommit": "dafc7c9016fbe4b0a14ceccd18f8f3ab96e5032d",
+  "fixtureSha256": "426432d3d72656954d4f03df06e0793d60305de48974af5e94a3b780964942fa",
+  "generatorSha256": "8569daad137856fd7646a342cf0081fa45922f25ccfa91d37e069663ad0d08b8",
+  "datePolicy": "Deterministic ISO dates in UTC. V8-specific bare numeric and locale date parsing is not supported.",
+  "numericDateExceptions": [
+    {"suite": "operators", "case": 0, "field": "company.count", "input": "42"},
+    {"suite": "operators", "case": 1, "field": "company.count", "input": "7.5"},
+    {"suite": "operators", "case": 1, "field": "company.nested.deep", "input": "1"},
+    {"suite": "operators", "case": 2, "field": "company.name", "input": " 12 "}
+  ],
+  "exceptionOperators": ["AFTER", "BEFORE", "DATE_AFTER", "DATE_BEFORE"],
+  "exceptionCount": 16
+}

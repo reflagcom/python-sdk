@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "reflag"
+dynamic = ["version"]
+description = "Typed Python server SDK for Reflag protocol-v2 feature flags"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Reflag" }]
+dependencies = ["httpx>=0.28,<1", "httpx-sse>=0.4,<1"]
+
+[project.urls]
+Homepage = "https://reflag.com"
+Repository = "https://github.com/reflagcom/python-sdk"
+
+[dependency-groups]
+dev = ["build>=1.2", "mypy>=1.15", "pytest>=8.3", "pytest-asyncio>=0.25", "ruff>=0.11"]
+examples = ["fastapi>=0.115", "uvicorn>=0.34"]
+
+[tool.hatch.version]
+path = "src/reflag/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reflag"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/reflag"]
