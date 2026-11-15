@@ -179,8 +179,6 @@ async def test_sync_shutdown_has_wall_clock_budget(collection, owned, initialize
                 assert time.monotonic() - started < 0.3
                 assert client.status == "closed"
                 assert not http.is_closed  # Never close a caller-owned application pool.
-                if owned:
-                    assert client._http.is_closed
             finally:
                 # Release header I/O before joining; caller-provided I/O can finish later.
                 state["post_release"].set()
@@ -192,6 +190,53 @@ async def test_sync_shutdown_has_wall_clock_budget(collection, owned, initialize
                         faulthandler.dump_traceback()
                         raise
                 await until(lambda: all(not worker.is_alive() for worker in client._workers))
+                if owned:
+                    assert client._http.is_closed
+
+
+async def test_sync_shutdown_defers_owned_pool_close_until_inflight_io_exits(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    def handler(request):
+        started.set()
+        assert release.wait(3)
+        return httpx.Response(200, json={"success": True})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        client = Client(secret_key="synthetic-test-key", shutdown_timeout=0.05)
+        client.track("synthetic-user", "event")
+        monkeypatch.setattr("reflag.client.httpx.Client", lambda **kwargs: http)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(client.flush)
+            try:
+                assert started.wait(2)
+                before = time.monotonic()
+                client.close()
+                assert time.monotonic() - before < 0.3
+                assert client.status == "closed"
+                assert not http.is_closed, "Owned pool closed while a request was still using it"
+            finally:
+                release.set()
+                pending.result(2)
+                client.close()
+        assert http.is_closed
+        await until(lambda: all(not worker.is_alive() for worker in client._workers))
+
+
+def test_sync_shutdown_waits_for_last_owned_io_before_closing_pool():
+    with httpx.Client(trust_env=False) as http:
+        client = Client(offline=True, http_client=http)
+        client._owns_http = True
+        with client._http_io():
+            with client._http_io():
+                client.close()
+                assert not http.is_closed
+                with pytest.raises(httpx.ReadTimeout):
+                    with client._http_io():
+                        pytest.fail("Closed clients must not start more I/O")
+                assert not http.is_closed
+            assert not http.is_closed
+        assert http.is_closed
 
 
 @pytest.mark.parametrize("owned", [False, True])
