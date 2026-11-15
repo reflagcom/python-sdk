@@ -478,6 +478,59 @@ async def test_push_heartbeats_do_not_race_idle_read_timeout(cls, collection, ca
             await call(sse_http, "close" if cls is Client else "aclose")
 
 
+@pytest.mark.parametrize("owned", [False, True])
+def test_sync_push_shutdown_defers_stream_and_owned_pool_close(owned):
+    started = threading.Event()
+    release = threading.Event()
+    closed_by = []
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b": ping\n\n"
+            started.set()
+            assert release.wait(3)
+
+        def close(self):
+            closed_by.append(threading.current_thread().name)
+
+    stream = Stream()
+    http = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200, headers={"Content-Type": "text/event-stream"}, stream=stream
+            )
+        )
+    )
+    client = Client(
+        offline=True,
+        sse_http_client=None if owned else http,
+        shutdown_timeout=0.05,
+    )
+    if owned:
+        client._sse_http = http
+    try:
+        client._start_worker(client._push_loop, "push")
+        assert started.wait(2)
+        before = time.monotonic()
+        client.close()
+        assert time.monotonic() - before < 0.3
+        assert client.status == "closed"
+        assert not closed_by, "Stream closed while its reader was still active"
+        assert not http.is_closed
+        assert client._workers[0].is_alive()
+    finally:
+        release.set()
+        for worker in client._workers:
+            worker.join(2)
+        client.close()
+        try:
+            assert all(not worker.is_alive() for worker in client._workers)
+            assert closed_by == ["reflag-push"]
+            assert http.is_closed is owned
+        finally:
+            http.close()
+
+
 @pytest.mark.parametrize("cls", [Client, AsyncClient])
 async def test_push_and_stalled_stream_shutdown(cls, collection):
     with server(collection) as (url, state):
@@ -499,6 +552,8 @@ async def test_push_and_stalled_stream_shutdown(cls, collection):
             await close(client)
             assert time.monotonic() - started < 1
             if isinstance(client, Client):
+                if any(worker.is_alive() for worker in client._workers):
+                    faulthandler.dump_traceback()
                 assert all(not worker.is_alive() for worker in client._workers)
             else:
                 assert all(worker.done() for worker in client._workers)

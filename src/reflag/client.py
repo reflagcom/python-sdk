@@ -371,43 +371,47 @@ class Client(Core):
         assert self._sse_http is not None
         reconnect = False
         delay = 10.0
-        while not self._stop.is_set():
-            connected = False
-            try:
-                with connect_sse(
-                    self._sse_http,
-                    "GET",
-                    self._config.push_url,
-                    headers=self._headers,
-                    follow_redirects=False,
-                    timeout=httpx.Timeout(self._config.fetch_timeout, read=SSE_READ_TIMEOUT),
-                ) as source:
-                    self._sse_response = source.response
-                    if self._stop.is_set():
-                        return
-                    source.response.raise_for_status()
-                    connected = True
-                    delay = 10
-                    if reconnect:
-                        self.refresh_flags()
-                    for event in source.iter_sse():
+        try:
+            while not self._stop.is_set():
+                connected = False
+                try:
+                    with connect_sse(
+                        self._sse_http,
+                        "GET",
+                        self._config.push_url,
+                        headers=self._headers,
+                        follow_redirects=False,
+                        timeout=httpx.Timeout(self._config.fetch_timeout, read=SSE_READ_TIMEOUT),
+                    ) as source:
+                        self._sse_response = source.response
                         if self._stop.is_set():
                             return
-                        version = event_version(event)
-                        if version is not None:
-                            self.refresh_flags(version)
-            except Exception as error:
-                if not self._stop.is_set():
-                    if connected and not isinstance(error, SSEError):
-                        self._logger.debug("Reflag push connection interrupted; reconnecting")
-                    else:
-                        self._warn("push", "Reflag push connection failed; reconnecting")
-            finally:
-                self._sse_response = None
-            reconnect = True
-            if self._stop.wait(delay):
-                return
-            delay = min(30, delay * 2)
+                        source.response.raise_for_status()
+                        connected = True
+                        delay = 10
+                        if reconnect:
+                            self.refresh_flags()
+                        for event in source.iter_sse():
+                            if self._stop.is_set():
+                                return
+                            version = event_version(event)
+                            if version is not None:
+                                self.refresh_flags(version)
+                except Exception as error:
+                    if not self._stop.is_set():
+                        if connected and not isinstance(error, SSEError):
+                            self._logger.debug("Reflag push connection interrupted; reconnecting")
+                        else:
+                            self._warn("push", "Reflag push connection failed; reconnecting")
+                finally:
+                    self._sse_response = None
+                reconnect = True
+                if self._stop.wait(delay):
+                    return
+                delay = min(30, delay * 2)
+        finally:
+            if self._owns_sse:
+                self._sse_http.close()
 
     def _http_accepts_io(self) -> bool:
         """Check the pool/deadline gate while holding _lock."""
@@ -497,8 +501,8 @@ class Client(Core):
                 self._refresh_cv.notify_all()
             response = self._sse_response
             if response is not None:
-                # Response.close alone does not wake another thread blocked in recv().
-                # This is the dedicated SSE pool, never a shared application pool.
+                # Wake the reader without closing its descriptor before it exits.
+                # The push worker's response context handles final stream disposal.
                 try:
                     stream = response.extensions.get("network_stream")
                     sock = stream.get_extra_info("socket") if stream is not None else None
@@ -506,12 +510,17 @@ class Client(Core):
                         self._shutdown_socket(sock)
                 except OSError:
                     pass
-                finally:
-                    response.close()
             # The telemetry worker drains; never run blocking HTTP on the closing thread.
             for worker in self._workers:
                 worker.join(max(0, deadline - time.monotonic()))
-            if self._owns_sse and self._sse_http is not None:
+            # A push worker outliving the budget disposes its owned pool on exit.
+            if (
+                self._owns_sse
+                and self._sse_http is not None
+                and not any(
+                    worker.name == "reflag-push" and worker.is_alive() for worker in self._workers
+                )
+            ):
                 self._sse_http.close()
             self._close_http()
 
