@@ -54,6 +54,7 @@ class Client(Core):
         self._workers: list[threading.Thread] = []
         self._close_deadline: float | None = None
         self._sse_response: httpx.Response | None = None
+        # None stops new I/O once pool shutdown starts; weak refs release retired sockets.
         self._http_sockets: WeakSet[socket.socket] | None = WeakSet()
         self._http_calls = 0
         self._notify_events = self._events_ready.set
@@ -210,13 +211,13 @@ class Client(Core):
             try:
                 if self._http is None:
                     self._http = httpx.Client(timeout=self._config.fetch_timeout)
-                with self._http_io():
+                with self._http_io() as extensions:
                     response = self._http.get(
                         self._config.api_base_url + path,
                         headers=headers,
                         timeout=self._config.fetch_timeout,
                         follow_redirects=False,
-                        extensions={"trace": self._trace_http} if self._owns_http else None,
+                        extensions=extensions,
                     )
                 if response.status_code == 304:
                     if etag:
@@ -306,7 +307,7 @@ class Client(Core):
                         return
                 try:
                     with (
-                        self._http_io(),
+                        self._http_io() as extensions,
                         self._http.stream(
                             "POST",
                             self._config.api_base_url + "bulk",
@@ -314,7 +315,7 @@ class Client(Core):
                             headers=self._headers,
                             timeout=timeout,
                             follow_redirects=False,
-                            extensions={"trace": self._trace_http} if self._owns_http else None,
+                            extensions=extensions,
                         ) as response,
                     ):
                         assert isinstance(response.stream, httpx.SyncByteStream)
@@ -396,22 +397,26 @@ class Client(Core):
                 return
             delay = min(30, delay * 2)
 
+    def _http_accepts_io(self) -> bool:
+        """Check the pool/deadline gate while holding _lock."""
+        return self._http_sockets is not None and (
+            self._close_deadline is None or time.monotonic() < self._close_deadline
+        )
+
     @contextmanager
-    def _http_io(self) -> Iterator[None]:
+    def _http_io(self) -> Iterator[dict[str, Any] | None]:
         if not self._owns_http:
-            yield
+            yield None
             return
         with self._lock:
-            allowed = self._http_sockets is not None and (
-                self._close_deadline is None or time.monotonic() < self._close_deadline
-            )
+            allowed = self._http_accepts_io()
             if allowed:
                 self._http_calls += 1
         if not allowed:
             self._close_http()
             raise httpx.ReadTimeout("Reflag shutdown deadline reached")
         try:
-            yield
+            yield {"trace": self._trace_http}
         finally:
             with self._lock:
                 self._http_calls -= 1
@@ -435,7 +440,8 @@ class Client(Core):
     @staticmethod
     def _shutdown_socket(sock: socket.socket) -> None:
         try:
-            sock.shutdown(socket.SHUT_RDWR)
+            # SSLSocket.shutdown() clears SSL state before an in-flight reader can exit.
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
         except OSError:
             pass
 
@@ -450,9 +456,8 @@ class Client(Core):
         if not isinstance(sock, socket.socket):
             return
         with self._lock:
-            if self._http_sockets is not None and (
-                self._close_deadline is None or time.monotonic() < self._close_deadline
-            ):
+            if self._http_accepts_io():
+                assert self._http_sockets is not None
                 self._http_sockets.add(sock)
                 return
         # Interrupt connections arriving after pool shutdown starts or its deadline expires.

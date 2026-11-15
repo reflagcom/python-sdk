@@ -2,6 +2,7 @@ import asyncio
 import faulthandler
 import json
 import socket
+import ssl
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -221,6 +222,59 @@ async def test_sync_shutdown_defers_owned_pool_close_until_inflight_io_exits(mon
                 client.close()
         assert http.is_closed
         await until(lambda: all(not worker.is_alive() for worker in client._workers))
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_sync_http_scope_sets_tracing_only_for_owned_pools(owned):
+    with httpx.Client(trust_env=False) as http:
+        client = Client(offline=True, http_client=http)
+        client._owns_http = owned
+        try:
+            with client._http_io() as extensions:
+                assert extensions == ({"trace": client._trace_http} if owned else None)
+                assert client._http_calls == int(owned)
+            assert client._http_calls == 0
+        finally:
+            client.close()
+        assert http.is_closed is owned
+
+
+def test_sync_shutdown_keeps_tls_state_until_a_paused_reader_exits(monkeypatch):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    started, release = threading.Event(), threading.Event()
+    original_read = ssl.SSLSocket.read
+
+    def paused_read(sock, *args, **kwargs):
+        started.set()
+        assert release.wait(3)
+        return original_read(sock, *args, **kwargs)
+
+    # No certificate or network service is needed to exercise the SSL read-state race.
+    local, peer = socket.socketpair()
+    with (
+        peer,
+        context.wrap_socket(
+            local, server_hostname="sdk.test", do_handshake_on_connect=False
+        ) as tls,
+    ):
+        monkeypatch.setattr(ssl.SSLSocket, "read", paused_read)
+
+        def receive():
+            try:
+                return tls.recv(1)
+            except OSError:
+                return b""  # HTTPX maps transport errors, but not invalid SSL-state ValueErrors.
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(receive)
+            try:
+                assert started.wait(2)
+                Client._shutdown_socket(tls)
+            finally:
+                release.set()
+            assert pending.result(2) == b""
 
 
 def test_sync_shutdown_waits_for_last_owned_io_before_closing_pool():
