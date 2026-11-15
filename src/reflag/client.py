@@ -10,11 +10,18 @@ from typing import Any, Unpack
 from weakref import WeakSet
 
 import httpx
-from httpx_sse import connect_sse
+from httpx_sse import SSEError, connect_sse
 
 from ._internal.config import Options
 from ._internal.core import BoundReads, Core, Snapshot
-from ._internal.transport import DeadlineStream, FetchError, decode, event_version, retry_delay
+from ._internal.transport import (
+    SSE_READ_TIMEOUT,
+    DeadlineStream,
+    FetchError,
+    decode,
+    event_version,
+    retry_delay,
+)
 from .fallback import FallbackProvider, _validate_provider
 from .types import Context
 
@@ -365,6 +372,7 @@ class Client(Core):
         reconnect = False
         delay = 10.0
         while not self._stop.is_set():
+            connected = False
             try:
                 with connect_sse(
                     self._sse_http,
@@ -372,12 +380,13 @@ class Client(Core):
                     self._config.push_url,
                     headers=self._headers,
                     follow_redirects=False,
-                    timeout=httpx.Timeout(self._config.fetch_timeout, read=30),
+                    timeout=httpx.Timeout(self._config.fetch_timeout, read=SSE_READ_TIMEOUT),
                 ) as source:
                     self._sse_response = source.response
                     if self._stop.is_set():
                         return
                     source.response.raise_for_status()
+                    connected = True
                     delay = 10
                     if reconnect:
                         self.refresh_flags()
@@ -387,9 +396,12 @@ class Client(Core):
                         version = event_version(event)
                         if version is not None:
                             self.refresh_flags(version)
-            except Exception:
+            except Exception as error:
                 if not self._stop.is_set():
-                    self._warn("push", "Reflag push connection interrupted; reconnecting")
+                    if connected and not isinstance(error, SSEError):
+                        self._logger.debug("Reflag push connection interrupted; reconnecting")
+                    else:
+                        self._warn("push", "Reflag push connection failed; reconnecting")
             finally:
                 self._sse_response = None
             reconnect = True

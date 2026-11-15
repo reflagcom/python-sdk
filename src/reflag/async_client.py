@@ -8,11 +8,11 @@ from collections.abc import Awaitable, Mapping
 from typing import Any, Unpack, cast
 
 import httpx
-from httpx_sse import aconnect_sse
+from httpx_sse import SSEError, aconnect_sse
 
 from ._internal.config import Options
 from ._internal.core import BoundReads, Core, Snapshot
-from ._internal.transport import FetchError, decode, event_version, retry_delay
+from ._internal.transport import SSE_READ_TIMEOUT, FetchError, decode, event_version, retry_delay
 from .fallback import AsyncFallbackProvider, FallbackProvider, _validate_provider
 from .types import Context
 
@@ -327,6 +327,7 @@ class AsyncClient(Core):
         reconnect = False
         delay = 10.0
         while not self._stop.is_set():
+            connected = False
             try:
                 async with aconnect_sse(
                     self._sse_http,
@@ -334,9 +335,10 @@ class AsyncClient(Core):
                     self._config.push_url,
                     headers=self._headers,
                     follow_redirects=False,
-                    timeout=httpx.Timeout(self._config.fetch_timeout, read=30),
+                    timeout=httpx.Timeout(self._config.fetch_timeout, read=SSE_READ_TIMEOUT),
                 ) as source:
                     source.response.raise_for_status()
+                    connected = True
                     delay = 10
                     if reconnect:
                         await self.refresh_flags()
@@ -344,8 +346,12 @@ class AsyncClient(Core):
                         version = event_version(event)
                         if version is not None:
                             await self.refresh_flags(version)
-            except Exception:
-                self._warn("push", "Reflag push connection interrupted; reconnecting")
+            except Exception as error:
+                if not self._stop.is_set():
+                    if connected and not isinstance(error, SSEError):
+                        self._logger.debug("Reflag push connection interrupted; reconnecting")
+                    else:
+                        self._warn("push", "Reflag push connection failed; reconnecting")
             reconnect = True
             if await self._sleep(delay):
                 return

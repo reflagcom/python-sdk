@@ -1,6 +1,7 @@
 import asyncio
 import faulthandler
 import json
+import logging
 import socket
 import ssl
 import threading
@@ -32,6 +33,8 @@ def server(collection):
         "notify": threading.Event(),
         "disconnect": threading.Event(),
         "connections": 0,
+        "heartbeat_interval": None,
+        "heartbeats": 0,
         "stop": threading.Event(),
     }
 
@@ -51,11 +54,21 @@ def server(collection):
                 self.wfile.write(b": connected\n\n")
                 self.wfile.flush()
                 state["connected"].set()
+                heartbeat_at = time.monotonic()
                 while not state["stop"].is_set():
                     if state["disconnect"].is_set():
                         state["disconnect"].clear()
                         self.close_connection = True
                         return
+                    interval = state["heartbeat_interval"]
+                    if interval is not None and time.monotonic() - heartbeat_at >= interval:
+                        try:
+                            self.wfile.write(b": ping\n\n")
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError):
+                            return
+                        heartbeat_at = time.monotonic()
+                        state["heartbeats"] += 1
                     if state["notify"].wait(0.02):
                         state["notify"].clear()
                         message = (
@@ -405,6 +418,64 @@ async def test_reconnect_refresh_recovers_missed_update(cls, collection, monkeyp
         finally:
             state["stop"].set()
             await close(client)
+
+
+@pytest.mark.parametrize("cls", [Client, AsyncClient])
+async def test_push_heartbeats_do_not_race_idle_read_timeout(cls, collection, caplog):
+    caplog.set_level(logging.INFO, logger="reflag")
+    timeouts = []
+
+    def scale_timeout(request):
+        timeouts.append(dict(request.extensions["timeout"]))
+        request.extensions["timeout"]["read"] *= 0.02
+
+    async def async_scale_timeout(request):
+        scale_timeout(request)
+
+    http_cls = httpx.Client if cls is Client else httpx.AsyncClient
+    hook = scale_timeout if cls is Client else async_scale_timeout
+    sse_http = http_cls(event_hooks={"request": [hook]})
+    with server(collection) as (url, state):
+        # Scale real socket timeouts and heartbeats together. A delayed 40s heartbeat
+        # exceeds the former 30s read timeout but fits within the new 90s budget.
+        state["heartbeat_interval"] = 40 * 0.02
+        client = cls(
+            secret_key="synthetic-test-key",
+            api_base_url=url,
+            push_url=url + "/sse/server",
+            sse_http_client=sse_http,
+            fetch_timeout=1,
+            batch_interval=3600,
+            min_refresh_interval=0,
+            shutdown_timeout=0.5,
+        )
+        try:
+            await call(client, "initialize")
+            await until(state["connected"].is_set)
+            snapshot = client._snapshot
+            await until(lambda: state["heartbeats"] >= 2)
+            assert timeouts == [{"connect": 1, "read": 90, "write": 1, "pool": 1}]
+            assert client._snapshot is snapshot
+            assert state["connections"] == 1
+            state["version"] = 2
+            collection["flags"][0]["variants"]["on"] = False
+            state["notify"].set()
+            await until(lambda: client.flag_state_version == 2)
+            assert client.get_flag("flag", telemetry=False) is False
+            assert state["validators"] == [None, None]
+            assert not [record for record in caplog.records if record.name == "reflag"]
+            started = time.monotonic()
+            await close(client)
+            assert time.monotonic() - started < 1
+            assert not sse_http.is_closed
+            if isinstance(client, Client):
+                assert all(not worker.is_alive() for worker in client._workers)
+            else:
+                assert all(worker.done() for worker in client._workers)
+        finally:
+            state["stop"].set()
+            await close(client)
+            await call(sse_http, "close" if cls is Client else "aclose")
 
 
 @pytest.mark.parametrize("cls", [Client, AsyncClient])

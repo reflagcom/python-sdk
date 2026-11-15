@@ -13,6 +13,10 @@ from httpx_sse import ServerSentEvent
 
 from .definitions import is_version
 
+# The server sends a heartbeat every 30s. Allow jitter and missed heartbeats,
+# while retaining a finite timeout for dead streams.
+SSE_READ_TIMEOUT = 90.0
+
 
 class FetchError(Exception):
     def __init__(self, *, retryable: bool, retry_after: float | None = None) -> None:
