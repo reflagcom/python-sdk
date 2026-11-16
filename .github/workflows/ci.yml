@@ -30,7 +30,7 @@ jobs:
       - run: uv sync --frozen --group examples
       - run: uv run --frozen --group examples ruff check src tests examples
       - run: uv run --frozen --group examples ruff format --check src tests examples
-      - run: uv run --frozen --group examples mypy src/reflag tests/typing/consumer.py examples
+      - run: uv run --frozen --group examples mypy src/reflag tests/typing/consumer.py tests/check_release.py examples
       - run: uv run --frozen --group examples pytest -q -W error
       - run: uv build
       - run: uv run --frozen --group examples python tests/check_artifact.py

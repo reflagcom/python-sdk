@@ -7,7 +7,7 @@ Typed, server-side Boolean and JSON feature flags.
 Install the release candidate from PyPI:
 
 ```bash
-pip install "reflag==0.1.0rc1"
+pip install --pre reflag
 ```
 
 This is a preview release; the API may change before 0.1.0.

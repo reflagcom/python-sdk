@@ -22,7 +22,9 @@ dev = ["build>=1.2", "mypy>=1.15", "pytest>=8.3", "pytest-asyncio>=0.25", "ruff>
 examples = ["fastapi>=0.115", "uvicorn>=0.34"]
 
 [tool.hatch.version]
+source = "code"
 path = "src/reflag/_version.py"
+expression = "__version__"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/reflag"]

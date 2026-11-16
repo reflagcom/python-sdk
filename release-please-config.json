@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "python",
+  "bootstrap-sha": "8c667bdaf83f4f6fe7ed9641281084f405cc56a6",
+  "packages": {
+    ".": {
+      "package-name": "reflag",
+      "component": "reflag",
+      "changelog-path": "CHANGELOG.md",
+      "include-component-in-tag": false,
+      "bump-minor-pre-major": true,
+      "versioning": "prerelease",
+      "prerelease": true,
+      "prerelease-type": "rc.1",
+      "extra-files": [
+        "src/reflag/_version.py"
+      ]
+    }
+  }
+}
