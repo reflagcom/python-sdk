@@ -1,0 +1,91 @@
+name: Publish to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Exact package version to publish (for example, 0.1.0rc1)'
+        required: true
+        type: string
+      publish:
+        description: 'Upload to public PyPI (leave unchecked to only build and test)'
+        required: true
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: pypi-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: '0.13.8'
+          python-version: '3.14'
+          enable-cache: true
+      - run: uv sync --frozen --group examples
+      - name: Verify requested version
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          uv run --frozen --group examples python - <<'PY'
+          import os
+          from importlib.metadata import version
+          from reflag import __version__
+          expected = os.environ['EXPECTED_VERSION']
+          if version('reflag') != expected or __version__ != expected:
+              raise SystemExit('Requested version does not match package metadata and source')
+          print(f'Preparing reflag=={expected}')
+          PY
+      - run: uv run --frozen --group examples ruff check src tests examples
+      - run: uv run --frozen --group examples ruff format --check src tests examples
+      - run: uv run --frozen --group examples mypy src/reflag tests/typing/consumer.py examples
+      - run: uv run --frozen --group examples pytest -q -W error
+      - run: uv build --no-sources
+      - run: uv run --frozen --group examples python tests/check_artifact.py
+      - name: Validate distribution metadata
+        run: uvx --from 'twine==7.0.0' twine check --strict dist/*
+      - name: Record artifact hashes
+        run: sha256sum dist/*.whl dist/*.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-distributions
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/p/reflag
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-distributions
+          path: release
+      - name: Verify artifact hashes
+        working-directory: release
+        run: sha256sum --check SHA256SUMS
+      - name: Publish tested distributions
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: release/dist/
