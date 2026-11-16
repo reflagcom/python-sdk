@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.0](https://github.com/reflagcom/python-sdk/compare/v0.1.0-rc.1...v0.1.0) (2026-11-16)
+
+
+### Documentation
+
+* simplify flag reads and clarify client lifecycle ([#4](https://github.com/reflagcom/python-sdk/issues/4)) ([75dee9e](https://github.com/reflagcom/python-sdk/commit/75dee9eebc0bf9304a95b94ec2de19023f652272))
+* simplify SDK support summary ([899292e](https://github.com/reflagcom/python-sdk/commit/899292ec806420d2fdb7eed922cd254b1967cda3))
+* simplify SDK support summary ([5318ceb](https://github.com/reflagcom/python-sdk/commit/5318cebbd01b214c50d28fea7cb15ae8b3bf248f))
+
 ## 0.1.0rc1 (2026-11-16)
 
 - Initial public release candidate.
