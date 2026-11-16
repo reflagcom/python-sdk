@@ -13,6 +13,13 @@ from reflag import __version__
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_release_configuration_targets_stable_releases() -> None:
+    config = json.loads((ROOT / "release-please-config.json").read_text())["packages"]["."]
+    assert config["versioning"] == "prerelease"
+    assert config["prerelease"] is False
+    assert "release-as" not in config  # Do not pin all future releases to the first stable version.
+
+
 def test_release_manifest_matches_package_version() -> None:
     manifest = json.loads((ROOT / ".release-please-manifest.json").read_text())
     assert str(Version(manifest["."])) == __version__ == version("reflag")

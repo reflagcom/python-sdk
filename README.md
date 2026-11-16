@@ -4,13 +4,11 @@ Typed, server-side Boolean and JSON feature flags.
 
 ## Installation
 
-Install the release candidate from PyPI:
+Install from PyPI:
 
 ```bash
-pip install --pre reflag
+pip install reflag
 ```
-
-This is a preview release; the API may change before 0.1.0.
 
 ## Support
 
