@@ -478,6 +478,25 @@ async def test_push_heartbeats_do_not_race_idle_read_timeout(cls, collection, ca
             await call(sse_http, "close" if cls is Client else "aclose")
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_sync_push_interrupts_the_socket_without_disposing_the_response(platform, monkeypatch):
+    monkeypatch.setattr("reflag.client.sys", SimpleNamespace(platform=platform))
+    local, peer = socket.socketpair()
+    with local, peer:
+        peer.settimeout(0.2)
+        stream = SimpleNamespace(get_extra_info=lambda name: local if name == "socket" else None)
+        response = httpx.Response(
+            200, extensions={"network_stream": stream}, stream=httpx.ByteStream(b"")
+        )
+        with Client(offline=True) as client:
+            client._sse_response = response
+            client.close()
+            assert peer.recv(1) == b""
+            assert (local.fileno() == -1) is (platform == "win32")
+            assert not response.is_closed
+        response.close()
+
+
 @pytest.mark.parametrize("owned", [False, True])
 @pytest.mark.parametrize("phase", ["read", "event"])
 def test_sync_push_shutdown_defers_stream_and_owned_pool_close(owned, phase, monkeypatch):

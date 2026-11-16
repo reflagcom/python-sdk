@@ -1,6 +1,7 @@
 """Synchronous client. Create one per worker and close it at application shutdown."""
 
 import socket
+import sys
 import threading
 import time
 from collections import deque
@@ -514,6 +515,10 @@ class Client(Core):
                     sock = stream.get_extra_info("socket") if stream is not None else None
                     if isinstance(sock, socket.socket):
                         self._shutdown_socket(sock)
+                        if sys.platform == "win32":
+                            # Winsock's timeout-mode wait may not wake on shutdown alone.
+                            # Dispose the HTTP response/pool only after its reader exits.
+                            sock.close()
                 except OSError:
                     pass
             # The telemetry worker drains; never run blocking HTTP on the closing thread.
