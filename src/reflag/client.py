@@ -1,6 +1,7 @@
 """Synchronous client. Create one per worker and close it at application shutdown."""
 
 import socket
+import sys
 import threading
 import time
 from collections import deque
@@ -387,6 +388,12 @@ class Client(Core):
                         if self._stop.is_set():
                             return
                         source.response.raise_for_status()
+                        # An event may still be processing when shutdown interrupts the socket.
+                        # Do not begin another body read after that interruption.
+                        assert isinstance(source.response.stream, httpx.SyncByteStream)
+                        source.response.stream = DeadlineStream(
+                            source.response.stream, lambda: 0.0 if self._stop.is_set() else None
+                        )
                         connected = True
                         delay = 10
                         if reconnect:
@@ -501,13 +508,17 @@ class Client(Core):
                 self._refresh_cv.notify_all()
             response = self._sse_response
             if response is not None:
-                # Wake the reader without closing its descriptor before it exits.
-                # The push worker's response context handles final stream disposal.
+                # Interrupt the dedicated SSE socket; the push worker's response
+                # context handles final HTTP stream and pool disposal after reading exits.
                 try:
                     stream = response.extensions.get("network_stream")
                     sock = stream.get_extra_info("socket") if stream is not None else None
                     if isinstance(sock, socket.socket):
                         self._shutdown_socket(sock)
+                        if sys.platform == "win32":
+                            # Winsock's timeout-mode wait may not wake on shutdown alone.
+                            # Dispose the HTTP response/pool only after its reader exits.
+                            sock.close()
                 except OSError:
                     pass
             # The telemetry worker drains; never run blocking HTTP on the closing thread.
