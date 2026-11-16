@@ -1,10 +1,12 @@
 name: Publish to PyPI
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Exact package version to publish (for example, 0.1.0rc1)'
+      tag:
+        description: 'Existing release tag to build (for example, v0.1.0)'
         required: true
         type: string
       publish:
@@ -16,40 +18,41 @@ on:
 permissions: {}
 
 concurrency:
-  group: pypi-publish
+  group: pypi-publish-${{ inputs.tag || github.event.release.tag_name }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tag points to main history
+        run: |
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          tag_commit=$(git rev-parse --verify --end-of-options "refs/tags/$RELEASE_TAG^{commit}")
+          test "$(git rev-parse HEAD)" = "$tag_commit"
+          git merge-base --is-ancestor HEAD origin/main
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: '0.13.8'
           python-version: '3.14'
           enable-cache: true
       - run: uv sync --frozen --group examples
-      - name: Verify requested version
-        env:
-          EXPECTED_VERSION: ${{ inputs.version }}
-        run: |
-          uv run --frozen --group examples python - <<'PY'
-          import os
-          from importlib.metadata import version
-          from reflag import __version__
-          expected = os.environ['EXPECTED_VERSION']
-          if version('reflag') != expected or __version__ != expected:
-              raise SystemExit('Requested version does not match package metadata and source')
-          print(f'Preparing reflag=={expected}')
-          PY
+      - name: Verify release version
+        run: uv run --frozen --group examples python tests/check_release.py "$RELEASE_TAG"
       - run: uv run --frozen --group examples ruff check src tests examples
       - run: uv run --frozen --group examples ruff format --check src tests examples
-      - run: uv run --frozen --group examples mypy src/reflag tests/typing/consumer.py examples
+      - run: uv run --frozen --group examples mypy src/reflag tests/typing/consumer.py tests/check_release.py examples
       - run: uv run --frozen --group examples pytest -q -W error
       - run: uv build --no-sources
       - run: uv run --frozen --group examples python tests/check_artifact.py
@@ -69,7 +72,7 @@ jobs:
 
   publish:
     needs: build
-    if: inputs.publish
+    if: github.event_name == 'release' || inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
