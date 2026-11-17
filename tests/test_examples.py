@@ -1,9 +1,19 @@
 import importlib.util
 import runpy
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+
+
+def _load_readme_example(heading: str, module_name: str) -> dict[str, Any]:
+    readme = Path(__file__).parents[1] / "README.md"
+    section = readme.read_text(encoding="utf-8").split(f"## {heading}\n", 1)[1]
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    namespace: dict[str, Any] = {"__name__": module_name}
+    exec(compile(code, str(readme), "exec"), namespace)
+    return namespace
 
 
 def test_basic_example_is_runnable_offline(monkeypatch, capsys):
@@ -33,11 +43,7 @@ async def test_fastapi_lifespan_and_real_endpoint(monkeypatch):
 
 def test_readme_getting_started_is_runnable_offline(monkeypatch):
     monkeypatch.setenv("REFLAG_OFFLINE", "true")
-    readme = Path(__file__).parents[1] / "README.md"
-    section = readme.read_text(encoding="utf-8").split("## Getting started\n", 1)[1]
-    code = section.split("```python\n", 1)[1].split("```", 1)[0]
-    namespace = {"__name__": "readme_getting_started_example"}
-    exec(compile(code, str(readme), "exec"), namespace)
+    namespace = _load_readme_example("Getting started", "readme_getting_started_example")
     assert namespace["enabled"] is False
     assert namespace["settings"] == {"theme": "light"}
     assert namespace["client"].status == "closed"
@@ -46,11 +52,7 @@ def test_readme_getting_started_is_runnable_offline(monkeypatch):
 async def test_readme_fastapi_lifespan_and_endpoint(monkeypatch):
     pytest.importorskip("fastapi")
     monkeypatch.setenv("REFLAG_OFFLINE", "true")
-    readme = Path(__file__).parents[1] / "README.md"
-    section = readme.read_text(encoding="utf-8").split("## FastAPI\n", 1)[1]
-    code = section.split("```python\n", 1)[1].split("```", 1)[0]
-    namespace = {"__name__": "readme_fastapi_example"}
-    exec(compile(code, str(readme), "exec"), namespace)
+    namespace = _load_readme_example("FastAPI", "readme_fastapi_example")
     app = namespace["app"]
 
     async with app.router.lifespan_context(app):
