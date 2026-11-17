@@ -2,6 +2,9 @@
 
 Typed, server-side Boolean and JSON feature flags.
 
+Remote config is not supported by this SDK. Use multivariate flags for configuration
+values instead.
+
 ## Installation
 
 Install from PyPI:
