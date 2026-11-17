@@ -111,20 +111,5 @@ async def dashboard(company_id: str, request: Request) -> dict[str, object]:
     }
 ```
 
-Start the application:
-
-```bash
-uvicorn app:app
-```
-
-Then, in another terminal:
-
-```bash
-curl http://localhost:8000/companies/company-123/dashboard
-```
-
-Replace the flag keys and company ID with your own. In a production application,
-bind user/company IDs from your authenticated, authorized request context.
-
 The shared client keeps flag definitions up to date. Flag reads are local and
 synchronous, so `get_flag()` does not need `await`.
