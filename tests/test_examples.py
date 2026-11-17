@@ -31,6 +31,18 @@ async def test_fastapi_lifespan_and_real_endpoint(monkeypatch):
     assert module.app.state.reflag.status == "closed"
 
 
+def test_readme_getting_started_is_runnable_offline(monkeypatch):
+    monkeypatch.setenv("REFLAG_OFFLINE", "true")
+    readme = Path(__file__).parents[1] / "README.md"
+    section = readme.read_text(encoding="utf-8").split("## Getting started\n", 1)[1]
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    namespace = {"__name__": "readme_getting_started_example"}
+    exec(compile(code, str(readme), "exec"), namespace)
+    assert namespace["enabled"] is False
+    assert namespace["settings"] == {"theme": "light"}
+    assert namespace["client"].status == "closed"
+
+
 async def test_readme_fastapi_lifespan_and_endpoint(monkeypatch):
     pytest.importorskip("fastapi")
     monkeypatch.setenv("REFLAG_OFFLINE", "true")
