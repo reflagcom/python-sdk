@@ -45,8 +45,8 @@ with Client() as client:
     settings = flags.get_flag("settings", default={"theme": "light"})
 ```
 
-Replace the flag keys and IDs with your own. Use `client.bind(...)` for each request's
-user/company context; it reuses the underlying client.
+Use `client.bind(...)` for each request's user/company context; it reuses the
+underlying client.
 
 Initialization loads flag definitions. Subsequent flag reads are local and in-memory.
 
