@@ -1,9 +1,19 @@
 import importlib.util
 import runpy
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+
+
+def _load_readme_example(heading: str, module_name: str) -> dict[str, Any]:
+    readme = Path(__file__).parents[1] / "README.md"
+    section = readme.read_text(encoding="utf-8").split(f"## {heading}\n", 1)[1]
+    code = section.split("```python\n", 1)[1].split("```", 1)[0]
+    namespace: dict[str, Any] = {"__name__": module_name}
+    exec(compile(code, str(readme), "exec"), namespace)
+    return namespace
 
 
 def test_basic_example_is_runnable_offline(monkeypatch, capsys):
@@ -29,3 +39,45 @@ async def test_fastapi_lifespan_and_real_endpoint(monkeypatch):
         assert response.json() == {"enabled": False, "model": {"name": "small"}}
         assert module.app.state.reflag.status == "offline"
     assert module.app.state.reflag.status == "closed"
+
+
+def test_readme_getting_started_is_runnable_offline(monkeypatch):
+    monkeypatch.setenv("REFLAG_OFFLINE", "true")
+    namespace = _load_readme_example("Getting started", "readme_getting_started_example")
+    assert namespace["enabled"] is False
+    assert namespace["settings"] == {"theme": "light"}
+    assert namespace["client"].status == "closed"
+
+
+async def test_readme_fastapi_lifespan_and_endpoint(monkeypatch):
+    pytest.importorskip("fastapi")
+    monkeypatch.setenv("REFLAG_OFFLINE", "true")
+    namespace = _load_readme_example("FastAPI", "readme_fastapi_example")
+    app = namespace["app"]
+
+    async with app.router.lifespan_context(app):
+        client = app.state.reflag
+        assert client.status == "offline"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://asgi.test"
+        ) as http:
+            response = await http.get("/companies/company-123/dashboard")
+            assert response.status_code == 200
+            assert response.json() == {"dashboard": "classic", "settings": {"theme": "light"}}
+
+            client.set_flag_overrides(
+                lambda context: {
+                    "new-dashboard": context["company"]["id"] == "company-123",
+                    "dashboard-settings": {"theme": "dark"},
+                }
+            )
+            response = await http.get("/companies/company-123/dashboard")
+            assert response.status_code == 200
+            assert response.json() == {"dashboard": "new", "settings": {"theme": "dark"}}
+
+            response = await http.get("/companies/company-456/dashboard")
+            assert response.status_code == 200
+            assert response.json() == {"dashboard": "classic", "settings": {"theme": "dark"}}
+            assert app.state.reflag is client
+
+    assert client.status == "closed"
