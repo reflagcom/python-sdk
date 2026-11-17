@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/reflagcom/python-sdk/compare/v0.1.0...v0.1.1) (2026-11-17)
+
+
+### Documentation
+
+* clarify remote config support ([#7](https://github.com/reflagcom/python-sdk/issues/7)) ([2ad720e](https://github.com/reflagcom/python-sdk/commit/2ad720e4d3e9b9f9fea1225f43006775b49009b6))
+* improve Getting started and add FastAPI example ([#5](https://github.com/reflagcom/python-sdk/issues/5)) ([68a0610](https://github.com/reflagcom/python-sdk/commit/68a0610aac38d52995167e16662ecaca78649cfa))
+
 ## [0.1.0](https://github.com/reflagcom/python-sdk/compare/v0.1.0-rc.1...v0.1.0) (2026-11-16)
 
 
