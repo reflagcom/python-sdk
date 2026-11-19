@@ -116,3 +116,4 @@ async def dashboard(company_id: str, request: Request) -> dict[str, object]:
 
 The shared client keeps flag definitions up to date. Flag reads are local and
 synchronous, so `get_flag()` does not need `await`.
+
