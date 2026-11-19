@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # Security updates only: `open-pull-requests-limit: 0` turns off routine
+  # version-bump PRs, while Dependabot still opens PRs for vulnerable versions.
+  - package-ecosystem: "uv"
+    directory: "/"
+    open-pull-requests-limit: 0
+    schedule:
+      interval: "daily"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    open-pull-requests-limit: 0
+    schedule:
+      interval: "weekly"
