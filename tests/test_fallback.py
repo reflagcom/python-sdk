@@ -138,10 +138,8 @@ async def test_fallback_is_startup_only_and_static_has_no_authored_identity(fact
     other_http.default = httpx.Response(503)
     await call(other, "initialize")
     assert other.get_flag("flag", default={}) == {"plan": "local"}
-    bootstrap = other.get_flags_for_bootstrap()
-    raw = bootstrap["flags"]["flag"]
-    assert raw["resolved"] is False
-    assert "sourceVersionId" not in raw
+    # Static values have no visibility metadata and must remain server-only.
+    assert other.get_flags_for_bootstrap()["flags"] == {}
     check = other._events[-1]
     assert "evalResult" not in check
 

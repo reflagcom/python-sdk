@@ -239,7 +239,7 @@ class Core:
         key: str | None,
         telemetry: bool,
         active: bool | None,
-    ) -> tuple[Wire, dict[str, Wire], int | None, bool]:
+    ) -> tuple[Wire, dict[str, Wire], Snapshot | None, bool]:
         self._ensure_open()
         if type(telemetry) is not bool or (active is not None and type(active) is not bool):
             raise TypeError("telemetry/active must be booleans")
@@ -273,7 +273,7 @@ class Core:
                 flags[name] = local_result(name, value)
         if key is not None and key not in flags:
             flags[key] = local_result(key)
-        return ctx, flags, snapshot.version if snapshot else None, before_init
+        return ctx, flags, snapshot, before_init
 
     def _warn_diagnostics(self, result: Wire) -> None:
         errors = result["errors"]
@@ -394,7 +394,7 @@ class Core:
         if not isinstance(key, str) or not key:
             raise ValueError("key must be a nonempty string")
         fallback = copy_json(default)
-        ctx, flags, version, early = self._evaluate(context, key, telemetry, active)
+        ctx, flags, snapshot, early = self._evaluate(context, key, telemetry, active)
         result = flags[key]
         self._warn_diagnostics(result)
         value = result.get("value")
@@ -407,7 +407,7 @@ class Core:
             )
         if telemetry:
             check = {**result, "resolved": False} if use_default else result
-            self._check(ctx, check, version, early)
+            self._check(ctx, check, snapshot.version if snapshot else None, early)
         return copy_json(fallback if use_default else value)
 
     def get_flags(
@@ -417,7 +417,8 @@ class Core:
         telemetry: bool = True,
         active: bool | None = None,
     ) -> dict[str, JSONValue]:
-        ctx, flags, version, early = self._evaluate(context, None, telemetry, active)
+        ctx, flags, snapshot, early = self._evaluate(context, None, telemetry, active)
+        version = snapshot.version if snapshot else None
         for result in flags.values():
             self._warn_diagnostics(result)
             if telemetry:
@@ -431,10 +432,27 @@ class Core:
         telemetry: bool = True,
         active: bool | None = None,
     ) -> dict[str, Any]:
-        ctx, flags, version, _ = self._evaluate(context, None, telemetry, active)
-        result: Wire = {"protocolVersion": 2, "context": ctx, "flags": flags}
-        if version is not None:
-            result["flagStateVersion"] = version
+        ctx, flags, snapshot, _ = self._evaluate(context, None, telemetry, active)
+        # Use the evaluated snapshot, not a newer one published by an override callback.
+        public_keys = (
+            {key for key, flag in snapshot.evaluator.flags.items() if flag.get("secret") is False}
+            if snapshot
+            else set()
+        )
+        public_flags = {
+            key: {
+                **flag,
+                "errors": [
+                    {field: value for field, value in error.items() if field != "source"}
+                    for error in flag["errors"]
+                ],
+            }
+            for key, flag in flags.items()
+            if key in public_keys
+        }
+        result: Wire = {"protocolVersion": 2, "context": ctx, "flags": public_flags}
+        if snapshot and snapshot.version is not None:
+            result["flagStateVersion"] = snapshot.version
         return result
 
     def get_flag_definitions(self) -> dict[str, Any]:
