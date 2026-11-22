@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/reflagcom/python-sdk/compare/v0.1.1...v0.1.2) (2026-11-22)
+
+
+### Bug Fixes
+
+* keep server-only flags out of bootstrap ([#10](https://github.com/reflagcom/python-sdk/issues/10)) ([adc6257](https://github.com/reflagcom/python-sdk/commit/adc6257923828c23947cc381d822151dc70c9ad2))
+
 ## [0.1.1](https://github.com/reflagcom/python-sdk/compare/v0.1.0...v0.1.1) (2026-11-17)
 
 
