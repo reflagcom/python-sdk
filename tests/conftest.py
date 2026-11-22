@@ -16,6 +16,7 @@ def collection():
         "flags": [
             {
                 "key": "flag",
+                "secret": False,
                 "sourceVersionId": "version-1",
                 "variants": {"on": True, "off": False},
                 "rules": [

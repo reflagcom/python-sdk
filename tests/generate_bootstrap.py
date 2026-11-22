@@ -26,6 +26,7 @@ collection = {
     "flags": [
         {
             "key": key,
+            "secret": False,
             "sourceVersionId": f"source-{key}",
             "variants": {"selected": value},
             "rules": [
@@ -36,7 +37,7 @@ collection = {
                 }
             ],
         }
-        for key, value in values.items()
+        for key, value in {**values, "override": None}.items()
     ],
 }
 events = []
