@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import runpy
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,22 @@ def test_readme_getting_started_is_runnable_offline(monkeypatch):
     assert namespace["enabled"] is False
     assert namespace["settings"] == {"theme": "light"}
     assert namespace["client"].status == "closed"
+
+
+def test_readme_testing_example_runs_without_secret_key(monkeypatch):
+    monkeypatch.delenv("REFLAG_SECRET_KEY", raising=False)
+    monkeypatch.delenv("REFLAG_OFFLINE", raising=False)
+    namespace = _load_readme_example("Testing", "readme_testing_example")
+    assert namespace["client"].status == "closed"
+
+
+def test_readme_bootstrap_example_is_runnable_offline(monkeypatch):
+    monkeypatch.setenv("REFLAG_OFFLINE", "true")
+    namespace = _load_readme_example("Bootstrapping browser clients", "readme_bootstrap_example")
+    bootstrap = namespace["bootstrap"]
+    assert bootstrap["protocolVersion"] == 2
+    assert bootstrap["context"] == {"user": {"id": "user-123"}, "company": {"id": "company-123"}}
+    assert json.loads(namespace["bootstrap_json"]) == bootstrap
 
 
 async def test_readme_fastapi_lifespan_and_endpoint(monkeypatch):
