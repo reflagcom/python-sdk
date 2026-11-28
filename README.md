@@ -155,9 +155,10 @@ with Client() as client:
     bootstrap_json = json.dumps(bootstrap)  # Embed this in the page.
 ```
 
-Bootstrap state includes only flags that aren't marked secret in Reflag, plus the context
-you bound. Bind only context that is safe to show in the browser. Getting bootstrap
-state doesn't record flag checks.
+Bootstrap state includes only flags that aren't marked secret in Reflag, plus the full
+context you bound, so every user, company and other attribute in it is visible to the
+browser. Bootstrap with a context that contains only what the client may see. Getting
+bootstrap state doesn't record flag checks.
 
 ## FastAPI
 
