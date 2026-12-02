@@ -73,7 +73,8 @@ Initialization waits for the first flag definitions to load. Subsequent flag rea
 local and in-memory.
 
 If Reflag can't be reached at startup, the client doesn't raise. Instead,
-`client.status` is `"degraded"` and flag reads return their defaults. Check
+`client.status` is `"degraded"` and flag reads return their defaults, or `"fallback"` if a
+[fallback provider](#fallback-providers) supplied saved definitions. Check
 `client.status` in a health check if you need to know whether definitions are loaded.
 
 ### Async applications
@@ -98,6 +99,150 @@ Context and flag-check telemetry is enabled by default. To disable it for a boun
 context, use `client.bind(context, telemetry=False)`.
 
 Keep your secret key on the server, never in browser code.
+
+## High performance flag targeting
+
+The client downloads flag definitions, including their targeting rules, when it
+initializes. `get_flag()` and `get_flags()` then evaluate those rules locally against the
+bound context. They make no network requests and never block on Reflag, so flag reads
+are fast enough for hot code paths.
+
+Definitions are kept up to date in the background:
+
+- **Push (default).** The client listens for updates from Reflag over server-sent events
+  and refetches definitions as soon as a flag changes.
+- **Polling.** Set `sync_mode="polling"` to refetch every `poll_interval` seconds
+  (default 60) instead, for example when long-lived streaming connections aren't
+  allowed.
+
+Refetches use ETags, so unchanged definitions aren't downloaded again, and they're spaced
+at least `min_refresh_interval` seconds (default 1) apart. If a refresh fails, the client
+keeps serving the last definitions it loaded.
+
+Telemetry is sent in the background too. Context updates and flag checks are queued in
+memory, identical events within 60 seconds are deduplicated, and the queue is sent in
+batches of up to `batch_size` events (default 100) at least every `batch_interval`
+seconds (default 10). If more than `max_pending_events` (default 10,000) are waiting, new
+events are dropped and counted in `client.dropped_events`. Closing the client sends any
+remaining events, waiting at most `shutdown_timeout` seconds (default 5). Call
+`client.flush()` (`await client.flush()` with `AsyncClient`) to send them sooner.
+
+```python
+from reflag import Client
+
+client = Client(
+    sync_mode="polling",
+    poll_interval=30,
+    batch_size=500,
+    batch_interval=5,
+)
+```
+
+## Fallback providers
+
+A fallback provider lets new processes start with saved flag definitions when Reflag is
+unreachable, for example during an outage or a network problem at deploy time.
+
+Reflag stays the source of truth:
+
+1. At startup the client always fetches live definitions first.
+2. Whenever it fetches new definitions, it saves a snapshot through the provider in the
+   background. Saving never delays flag reads.
+3. Only if the first live fetch fails, after its retries, does the client load the saved
+   snapshot. `client.status` is then `"fallback"`.
+4. The client keeps trying Reflag in the background. Once live definitions load, they
+   replace the fallback and `client.status` becomes `"ready"`.
+
+A running client never needs its provider to survive an outage: it keeps the last
+definitions it loaded in memory. Fallback providers aren't used in offline mode.
+
+The first live fetch retries up to `fetch_retries` times (default 3), with each attempt
+limited to `fetch_timeout` seconds (default 10). Lower these to start from the fallback
+sooner when Reflag can't be reached.
+
+### Static fallback
+
+`StaticFallback` gives every context the same fixed values. Values can be Booleans or any
+JSON value:
+
+```python
+from reflag import Client, StaticFallback
+
+client = Client(
+    fallback_provider=StaticFallback(
+        {"new-dashboard": False, "dashboard-settings": {"theme": "light"}}
+    ),
+)
+```
+
+Static values aren't targeted, and they're left out of
+[bootstrap state](#bootstrapping-browser-clients) because they carry no visibility
+information.
+
+### File fallback
+
+`FileFallback` saves the latest definitions to a JSON file in a directory and loads them
+on startup. The directory is created with owner-only permissions if it doesn't exist.
+
+```python
+from reflag import Client, FileFallback
+
+client = Client(fallback_provider=FileFallback("/var/lib/my-app/reflag"))
+```
+
+Each snapshot file is named after a hash of the secret key and API URL, so environments
+don't overwrite each other's snapshots. Files are replaced atomically, so a reader never
+sees a partially written snapshot. Use a directory on persistent storage, or the
+snapshot is lost when the container or machine is replaced. Several processes can share a
+directory; the last one to save wins, which is harmless because they save the same
+definitions.
+
+### Custom providers
+
+To store snapshots elsewhere, such as Redis, S3 or your database, implement `load` and
+`save`. `namespace` is a hash that identifies the environment; use it as the storage key.
+Treat the snapshot as an opaque JSON object: store it as is and return it unchanged.
+
+```python
+import json
+from collections.abc import Mapping
+
+from redis import Redis
+
+from reflag import Client
+
+
+class RedisFallback:
+    def __init__(self, redis: Redis) -> None:
+        self._redis = redis
+
+    def load(self, namespace: str) -> Mapping[str, object] | None:
+        value = self._redis.get(f"reflag:flags-fallback:{namespace}")
+        return None if value is None else json.loads(value)
+
+    def save(self, namespace: str, snapshot: Mapping[str, object]) -> None:
+        self._redis.set(f"reflag:flags-fallback:{namespace}", json.dumps(snapshot))
+
+
+client = Client(fallback_provider=RedisFallback(Redis.from_url("redis://localhost:6379")))
+```
+
+Return `None` from `load` when there is no snapshot yet. If `load` or `save` raises, the
+client logs a warning and continues without the fallback. Bound any I/O with a timeout:
+`load` runs during startup, so a slow provider delays initialization.
+
+`AsyncClient` accepts the same synchronous providers, which it runs in a worker thread,
+and also providers with `async def load` and `async def save`.
+
+### Testing fallback startup
+
+Run your application once with a working connection, so it saves a snapshot. Then
+restart it with the same configuration, but with `HTTPS_PROXY=http://127.0.0.1:9` set
+so that requests to Reflag fail. The client starts from the snapshot, and
+`client.status` is `"fallback"`.
+
+Don't change `api_base_url` or `REFLAG_API_BASE_URL` to simulate an outage: the
+namespace includes the API URL, so the client would look for a different snapshot.
 
 ## Testing
 
