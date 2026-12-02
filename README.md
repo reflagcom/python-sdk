@@ -133,9 +133,10 @@ with Client(
     settings = client.get_flag("dashboard-settings", default={})
 ```
 
-For file fallback, use a private, persistent directory writable by the app. Allow only
-one writer per snapshot. If workers would share a snapshot, give each writer its own
-directory so a late save cannot overwrite newer definitions.
+Use `FileFallback` when a single process writes the snapshot. Choose a private,
+persistent directory writable by the app. For multiple workers, use `StaticFallback`
+for fixed values or a shared provider that prevents older snapshots from replacing
+newer ones.
 
 ```python
 from reflag import Client, FileFallback
@@ -147,6 +148,9 @@ with Client(fallback_provider=FileFallback("/var/lib/my-app/reflag")) as client:
 To store snapshots elsewhere, such as Redis or S3, implement `load` and `save`. Use
 `namespace` as the storage key, and store the snapshot unchanged. `AsyncClient` also
 accepts providers with `async` methods.
+
+The Redis example below assumes one writer. To share it across workers, compare
+`flagStateVersion` and write the snapshot in one atomic operation.
 
 ```python
 import json
