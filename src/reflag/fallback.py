@@ -1,16 +1,47 @@
 """Opt-in startup fallback storage. Providers must not log or store credentials."""
 
+import errno
 import inspect
 import json
 import os
 import re
+import sys
 import tempfile
+import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from ._internal.compatibility import copy_json
+from ._internal.compatibility import MAX_SAFE_INTEGER, copy_json
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
+
+def _snapshot_version(snapshot: Mapping[str, object] | None) -> int:
+    if snapshot is not None and snapshot.get("schemaVersion") == 2:
+        version = snapshot.get("flagStateVersion")
+        if type(version) is int and 0 <= version <= MAX_SAFE_INTEGER:
+            return version
+    return -1
+
+
+def _lock_file(fd: int) -> None:
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            if sys.platform == "win32":
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EAGAIN) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
 
 
 class FallbackProvider(Protocol):
@@ -60,10 +91,7 @@ class StaticFallback:
 
 
 class FileFallback:
-    """Private, atomically replaced files. Use one writer per namespace/path.
-
-    Atomic replacement prevents partial JSON, not stale writes between processes.
-    """
+    """Private, atomically replaced files with a per-namespace writer lock."""
 
     def __init__(self, directory: str | Path) -> None:
         self.directory = Path(directory)
@@ -97,7 +125,18 @@ class FileFallback:
                 )
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            # Keep the lock file in place: deleting it can split writers across inodes.
+            fd = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                _lock_file(fd)
+                try:
+                    current = self.load(namespace)
+                except ValueError:
+                    current = None  # A corrupt file must not block recovery.
+                if _snapshot_version(snapshot) >= _snapshot_version(current):
+                    os.replace(temporary, path)
+            finally:
+                os.close(fd)
         finally:
             if temporary is not None:
                 Path(temporary).unlink(missing_ok=True)
