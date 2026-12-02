@@ -95,7 +95,6 @@ jobs:
 
   docs:
     needs: publish
-    if: github.event_name == 'release' || inputs.publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
