@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.3](https://github.com/reflagcom/python-sdk/compare/v0.1.2...v0.1.3) (2026-12-02)
+
+
+### Documentation
+
+* document high performance flag targeting and fallback providers ([#16](https://github.com/reflagcom/python-sdk/issues/16)) ([2986791](https://github.com/reflagcom/python-sdk/commit/29867918cc47f0f72771a30f747253c77e369514))
+* improve README ergonomics and document testing and bootstrap ([#12](https://github.com/reflagcom/python-sdk/issues/12)) ([93d9765](https://github.com/reflagcom/python-sdk/commit/93d9765d6c112a9efea011c926d0529af3c663ff))
+* note that bootstrap exposes the server context to the browser ([#14](https://github.com/reflagcom/python-sdk/issues/14)) ([cc00227](https://github.com/reflagcom/python-sdk/commit/cc0022717dfdc21b4cdbcbb8cfe5354971f59475))
+
 ## [0.1.2](https://github.com/reflagcom/python-sdk/compare/v0.1.1...v0.1.2) (2026-11-22)
 
 
