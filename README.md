@@ -133,7 +133,9 @@ with Client(
     settings = client.get_flag("dashboard-settings", default={})
 ```
 
-File fallback:
+For file fallback, use a private, persistent directory writable by the app. Allow only
+one writer per snapshot. If workers would share a snapshot, give each writer its own
+directory so a late save cannot overwrite newer definitions.
 
 ```python
 from reflag import Client, FileFallback
