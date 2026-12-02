@@ -105,7 +105,7 @@ Keep your secret key on the server, never in browser code.
 The client downloads flag definitions, including their targeting rules, when it
 initializes. `get_flag()` and `get_flags()` then evaluate those rules locally against the
 bound context. They make no network requests and never block on Reflag, so flag reads
-are fast enough for hot code paths.
+are fast even for hot code paths.
 
 Definitions are kept up to date in the background:
 
