@@ -1,6 +1,8 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import UTC, datetime
+from threading import Barrier
 
 import httpx
 import pytest
@@ -35,6 +37,57 @@ async def test_file_fallback_roundtrip_and_permissions(factory, collection, tmp_
     assert other.status == "fallback"
     assert other.get_flag("flag") is True
     assert "if-none-match" not in other_http.gets[0].headers
+
+
+def test_file_fallback_keeps_the_highest_version(tmp_path, collection):
+    namespace = "a" * 64
+    provider = FileFallback(tmp_path)
+    other = FileFallback(tmp_path)
+    snapshot = {"schemaVersion": 2, "savedAt": "2026-03-01T00:00:00Z", **collection}
+    newer = dict(snapshot, flagStateVersion=3)
+    provider.save(namespace, newer)
+
+    other.save(namespace, dict(snapshot, flagStateVersion=2, savedAt="2026-03-02T00:00:00Z"))
+    other.save(namespace, snapshot)
+    assert provider.load(namespace) == newer
+
+    refreshed = dict(newer, savedAt="2026-03-02T00:00:00Z")
+    other.save(namespace, refreshed)
+    assert provider.load(namespace) == refreshed
+
+
+def test_file_fallback_serializes_concurrent_writers(tmp_path, collection):
+    namespace = "a" * 64
+    barrier = Barrier(8, timeout=5)
+
+    def save(version):
+        provider = FileFallback(tmp_path)
+        barrier.wait()
+        provider.save(
+            namespace,
+            {
+                "schemaVersion": 2,
+                "savedAt": "2026-03-01T00:00:00Z",
+                **collection,
+                "flagStateVersion": version,
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(save, reversed(range(8))))
+
+    assert FileFallback(tmp_path).load(namespace)["flagStateVersion"] == 7
+    assert len(list(tmp_path.iterdir())) == 2  # Snapshot and persistent lock file.
+
+
+def test_file_fallback_repairs_a_corrupt_snapshot(tmp_path, collection):
+    namespace = "a" * 64
+    path = tmp_path / f"flags-fallback-v2-{namespace}.json"
+    path.write_text("{broken", encoding="utf-8")
+    provider = FileFallback(tmp_path)
+    snapshot = {"schemaVersion": 2, "savedAt": "2026-03-01T00:00:00Z", **collection}
+    provider.save(namespace, snapshot)
+    assert provider.load(namespace) == snapshot
 
 
 @pytest.mark.parametrize(
