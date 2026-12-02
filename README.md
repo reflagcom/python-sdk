@@ -125,11 +125,12 @@ Static fallbacks can contain Boolean or JSON values:
 ```python
 from reflag import Client, StaticFallback
 
-client = Client(
+with Client(
     fallback_provider=StaticFallback(
         {"new-dashboard": False, "dashboard-settings": {"theme": "light"}}
     ),
-)
+) as client:
+    settings = client.get_flag("dashboard-settings", default={})
 ```
 
 File fallback:
@@ -137,7 +138,8 @@ File fallback:
 ```python
 from reflag import Client, FileFallback
 
-client = Client(fallback_provider=FileFallback("/var/lib/my-app/reflag"))
+with Client(fallback_provider=FileFallback("/var/lib/my-app/reflag")) as client:
+    enabled = client.get_flag("new-dashboard")
 ```
 
 To store snapshots elsewhere, such as Redis or S3, implement `load` and `save`. Use
