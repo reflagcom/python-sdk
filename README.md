@@ -144,7 +144,9 @@ with Client(fallback_provider=FileFallback("/var/lib/my-app/reflag")) as client:
 
 To store snapshots elsewhere, such as Redis or S3, implement `load` and `save`. Use
 `namespace` as the storage key, and store the snapshot unchanged. `AsyncClient` also
-accepts providers with `async` methods.
+accepts providers with `async` methods. The Redis example uses a Lua script to check the
+stored `flagStateVersion` and write in one operation. The Redis user needs `EVAL`, `GET`,
+and `SET` permissions for this provider.
 
 ```python
 import json
@@ -162,7 +164,29 @@ class RedisFallback:
         return None if value is None else json.loads(value)
 
     def save(self, namespace: str, snapshot: Mapping[str, object]) -> None:
-        self._redis.set(f"reflag:flags-fallback:{namespace}", json.dumps(snapshot))
+        version = snapshot.get("flagStateVersion")
+        self._redis.eval(
+            """
+            local current = redis.call('GET', KEYS[1])
+            if current then
+                local ok, snapshot = pcall(cjson.decode, current)
+                if ok and type(snapshot) == 'table' and snapshot.schemaVersion == 2 then
+                    local version = snapshot.flagStateVersion
+                    if type(version) == 'number' and version >= 0
+                        and version <= 9007199254740991 and version % 1 == 0
+                        and version > tonumber(ARGV[2]) then
+                        return 0
+                    end
+                end
+            end
+            redis.call('SET', KEYS[1], ARGV[1])
+            return 1
+            """,
+            1,
+            f"reflag:flags-fallback:{namespace}",
+            json.dumps(snapshot),
+            version if type(version) is int else -1,
+        )
 ```
 
 ## Testing
