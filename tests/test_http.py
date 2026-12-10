@@ -254,6 +254,7 @@ def test_sync_http_scope_sets_tracing_only_for_owned_pools(owned):
 
 def test_sync_shutdown_keeps_tls_state_until_a_paused_reader_exits(monkeypatch):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     started, release = threading.Event(), threading.Event()
