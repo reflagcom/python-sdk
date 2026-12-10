@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/reflagcom/python-sdk/compare/v0.1.3...v0.1.4) (2026-12-10)
+
+
+### Bug Fixes
+
+* prevent stale fallback snapshot writes ([#18](https://github.com/reflagcom/python-sdk/issues/18)) ([300b276](https://github.com/reflagcom/python-sdk/commit/300b2761029e9308c2b6ee11b498d8aad8e80e5d))
+
 ## [0.1.3](https://github.com/reflagcom/python-sdk/compare/v0.1.2...v0.1.3) (2026-12-02)
 
 
